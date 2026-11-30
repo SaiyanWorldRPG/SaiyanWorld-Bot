@@ -1,5 +1,6 @@
 // =============================================================================
-// BOT DO DISCORD + SERVIDOR WEB INTEGRADO COM O JOGO (EXPANDIDO: TIERS + DIABLO)
+// BOT DO DISCORD + SERVIDOR WEB INTEGRADO COM O JOGO
+// (EXPANDIDO: TIERS DE POKÉMON + EQUIPAMENTOS DIABLO + MAESTRIA DE ARMAS)
 // =============================================================================
 const { Octokit } = require("@octokit/rest");
 const { Client, GatewayIntentBits } = require("discord.js");
@@ -37,13 +38,13 @@ function normalizeText(str) {
 }
 
 const POKEMON_TIERS = {
-  comum: "comum",       common: "comum",
-  incomum: "incomum",   uncommon: "incomum",
-  raro: "raro",         rare: "raro",
-  epico: "epico",       epic: "epico",
-  lendario: "lendario", legendary: "lendario",
-  mitico: "mitico",     mythic: "mitico",
-  cosmico: "cosmico",   cosmic: "cosmico",
+  comum: "comum",         common: "comum",
+  incomum: "incomum",     uncommon: "incomum",
+  raro: "raro",           rare: "raro",
+  epico: "epico",         epic: "epico",
+  lendario: "lendario",   legendary: "lendario",
+  mitico: "mitico",       mythic: "mitico",
+  cosmico: "cosmico",     cosmic: "cosmico",
   ascendido: "ascendido", ascended: "ascendido"
 };
 
@@ -81,24 +82,84 @@ const DIABLO_THEMES = {
 function parseOptionalEquipArgs(extraArgs) {
   let rarity = null;
   let aura = 0;
+  let auraSet = false;
   let theme = null;
+  let mastery = null; // null = padrão (Nv.1) | "max" | número 1..50
 
   for (const rawArg of extraArgs) {
     const clean = normalizeText(rawArg);
     if (!clean || clean === "-" || clean === "padrao" || clean === "default") continue;
 
+    // 1. Raridade
     if (DIABLO_RARITIES[clean]) {
       rarity = DIABLO_RARITIES[clean];
-    } else if (DIABLO_THEMES[clean]) {
-      theme = DIABLO_THEMES[clean];
-    } else if (/^(aura)?[0-3]$/.test(clean)) {
-      aura = parseInt(clean.replace("aura", ""), 10);
-    } else {
-      return { error: `Parâmetro opcional inválido: \`${rawArg}\`.` };
+      continue;
     }
+
+    // 2. Tema de passivas
+    if (DIABLO_THEMES[clean]) {
+      theme = DIABLO_THEMES[clean];
+      continue;
+    }
+
+    // 3. Maestria máxima (max / maximo / mmax)
+    if (clean === "max" || clean === "maximo" || clean === "mmax") {
+      mastery = "max";
+      continue;
+    }
+
+    // 4. Maestria com prefixo (m25, nv25, lv25, lvl25, maestria25, mastery25)
+    const masteryMatch = clean.match(/^(?:m|nv|lv|lvl|maestria|mastery)[:=]?(\d+)$/);
+    if (masteryMatch) {
+      const mLvl = parseInt(masteryMatch[1], 10);
+      if (mLvl < 1 || mLvl > 50) {
+        return { error: `Nível de Maestria inválido: \`${rawArg}\`. Use entre \`1\` e \`50\` ou \`max\`.` };
+      }
+      mastery = mLvl;
+      continue;
+    }
+
+    // 5. Aura com prefixo (aura0..aura3 ou a0..a3)
+    const auraMatch = clean.match(/^(?:aura|a)[:=]?(\d+)$/);
+    if (auraMatch) {
+      const aLvl = parseInt(auraMatch[1], 10);
+      if (aLvl < 0 || aLvl > 3) {
+        return { error: `Nível de Aura inválido: \`${rawArg}\`. Use de \`0\` a \`3\`.` };
+      }
+      aura = aLvl;
+      auraSet = true;
+      continue;
+    }
+
+    // 6. Número solto: 0..3 vai para Aura (se ainda não definida); 4..50 (ou segundo número) vai para Maestria
+    if (/^\d+$/.test(clean)) {
+      const num = parseInt(clean, 10);
+      if (!auraSet && num >= 0 && num <= 3) {
+        aura = num;
+        auraSet = true;
+        continue;
+      }
+      if (num >= 1 && num <= 50) {
+        mastery = num;
+        continue;
+      }
+      return { error: `Valor numérico fora do limite: \`${rawArg}\` (Aura: 0-3 | Maestria: 1-50).` };
+    }
+
+    return { error: `Parâmetro opcional inválido: \`${rawArg}\`.` };
   }
 
-  return { rarity, aura, theme };
+  return { rarity, aura, theme, mastery };
+}
+
+function formatEquipExtras(tier, opt) {
+  return [
+    `Tier ${tier}`,
+    opt.rarity ? `Raridade: ${opt.rarity}` : null,
+    opt.aura > 0 ? `Aura Nv.${opt.aura}` : null,
+    opt.mastery ? `Maestria: ${opt.mastery === "max" ? "MAX" : `Nv.${opt.mastery}`}` : null,
+    opt.theme ? `Tema: ${opt.theme}` : null
+  ].filter(Boolean).join(" | ");
 }
 
 // =============================================================================
@@ -207,11 +268,12 @@ client.on("messageCreate", async (msg) => {
       "**Comandos disponíveis:**\n" +
       "• `!give <ID> <ESPECIE> <LEVEL> [TIER]`\n" +
       "  Tiers: `comum`, `incomum`, `raro`, `epico`, `lendario`, `mitico`, `cosmico`, `ascendido` (opcional)\n" +
-      "• `!item <ID> <ITEM> <QTD> [TIER 1-8] [RARIDADE] [AURA 0-3] [TEMA]`\n" +
+      "• `!item <ID> <ITEM> <QTD> [TIER 1-8] [RARIDADE] [AURA 0-3] [MAESTRIA m1-m50/max] [TEMA]`\n" +
       "  Sem Tier = item normal na mochila | Com Tier = Equipamento Diablo\n" +
-      "• `!equip <ID> <ITEM> <TIER 1-8> [RARIDADE] [AURA 0-3] [TEMA]`\n" +
+      "• `!equip <ID> <ITEM> <TIER 1-8> [RARIDADE] [AURA 0-3] [MAESTRIA m1-m50/max] [TEMA]`\n" +
       "  Raridades: `common`, `uncommon`, `rare`, `epic`, `legendary`, `mythic`, `celestial`, `cosmic`\n" +
-      "  Temas: `combat`, `elemental`, `saiyan`, `synergy`\n" +
+      "  Maestria: `m1`..`m50` ou `max` | Temas: `combat`, `elemental`, `saiyan`, `synergy`\n" +
+      "  Ex: `!equip 54596 ESPADA_Z 8 cosmic aura3 max saiyan`\n" +
       "• `!coins <ID> <QUANTIDADE>`"
     );
   }
@@ -256,14 +318,14 @@ client.on("messageCreate", async (msg) => {
   }
 
   // ---------------------------------------------------------------------------
-  // !item <ID> <ITEM> <QUANTIDADE> [TIER] [RARIDADE] [AURA] [TEMA]
+  // !item <ID> <ITEM> <QUANTIDADE> [TIER] [RARIDADE] [AURA] [MAESTRIA] [TEMA]
   // ---------------------------------------------------------------------------
   if (command === "!item") {
     if (args.length < 4) {
       return msg.reply(
         "Uso:\n" +
         "• Item normal: `!item [ID] [NOME_ITEM] [QTD]`\n" +
-        "• Equipamento Diablo: `!item [ID] [NOME_ITEM] [QTD] [TIER 1-8] [RARIDADE] [AURA 0-3] [TEMA]`"
+        "• Equipamento Diablo: `!item [ID] [NOME_ITEM] [QTD] [TIER 1-8] [RARIDADE] [AURA 0-3] [MAESTRIA m1-m50/max] [TEMA]`"
       );
     }
 
@@ -293,7 +355,7 @@ client.on("messageCreate", async (msg) => {
       return msg.reply(
         `${opt.error}\n` +
         "Raridades: `common`, `uncommon`, `rare`, `epic`, `legendary`, `mythic`, `celestial`, `cosmic`\n" +
-        "Aura: `0` a `3` | Temas: `combat`, `elemental`, `saiyan`, `synergy`"
+        "Aura: `aura0`..`aura3` | Maestria: `m1`..`m50` ou `max` | Temas: `combat`, `elemental`, `saiyan`, `synergy`"
       );
     }
 
@@ -306,26 +368,21 @@ client.on("messageCreate", async (msg) => {
       aura: opt.aura,
       theme: opt.theme
     };
+    if (opt.mastery !== null) reward.mastery = opt.mastery;
 
     console.log(`Enviando ${qty}x Equipamento ${item} (Tier ${tier}) para ${playerId}`, reward);
     const ok = await pushReward(playerId, reward);
-
-    const extras = [
-      `Tier ${tier}`,
-      opt.rarity ? `Raridade: ${opt.rarity}` : null,
-      opt.aura > 0 ? `Aura Nv.${opt.aura}` : null,
-      opt.theme ? `Tema: ${opt.theme}` : null
-    ].filter(Boolean).join(" | ");
+    const extras = formatEquipExtras(tier, opt);
 
     return msg.reply(ok ? `${qty}x ${item} (${extras}) enviado para ${playerId}!` : "Erro ao salvar no GitHub.");
   }
 
   // ---------------------------------------------------------------------------
-  // !equip <ID> <ITEM> <TIER> [RARIDADE] [AURA] [TEMA]  (atalho para 1 unidade)
+  // !equip <ID> <ITEM> <TIER> [RARIDADE] [AURA] [MAESTRIA] [TEMA] (atalho 1x)
   // ---------------------------------------------------------------------------
   if (command === "!equip") {
     if (args.length < 4) {
-      return msg.reply("Uso: `!equip [ID] [NOME_ITEM] [TIER 1-8] [RARIDADE] [AURA 0-3] [TEMA]`");
+      return msg.reply("Uso: `!equip [ID] [NOME_ITEM] [TIER 1-8] [RARIDADE] [AURA 0-3] [MAESTRIA m1-m50/max] [TEMA]`");
     }
 
     const playerId = args[1].padStart(5, "0");
@@ -338,7 +395,11 @@ client.on("messageCreate", async (msg) => {
 
     const opt = parseOptionalEquipArgs(args.slice(4));
     if (opt.error) {
-      return msg.reply(opt.error);
+      return msg.reply(
+        `${opt.error}\n` +
+        "Raridades: `common`, `uncommon`, `rare`, `epic`, `legendary`, `mythic`, `celestial`, `cosmic`\n" +
+        "Aura: `aura0`..`aura3` | Maestria: `m1`..`m50` ou `max` | Temas: `combat`, `elemental`, `saiyan`, `synergy`"
+      );
     }
 
     const reward = {
@@ -350,16 +411,11 @@ client.on("messageCreate", async (msg) => {
       aura: opt.aura,
       theme: opt.theme
     };
+    if (opt.mastery !== null) reward.mastery = opt.mastery;
 
     console.log(`Enviando Equipamento ${item} (Tier ${tier}) para ${playerId}`, reward);
     const ok = await pushReward(playerId, reward);
-
-    const extras = [
-      `Tier ${tier}`,
-      opt.rarity ? `Raridade: ${opt.rarity}` : null,
-      opt.aura > 0 ? `Aura Nv.${opt.aura}` : null,
-      opt.theme ? `Tema: ${opt.theme}` : null
-    ].filter(Boolean).join(" | ");
+    const extras = formatEquipExtras(tier, opt);
 
     return msg.reply(ok ? `Equipamento ${item} (${extras}) enviado para ${playerId}!` : "Erro ao salvar no GitHub.");
   }
