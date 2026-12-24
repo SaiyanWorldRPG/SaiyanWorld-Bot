@@ -92,6 +92,11 @@ async function generateUniqueTradeCode(client) {
 module.exports = {
   pool,
   initTradeDb,
+  initSchema,
+  isReady,
+  getTradeReport,
+  unlockSave,
+  adminCancelOffer,
   sha256Hex,
   timingSafeEqualHex,
   generateNonce,
